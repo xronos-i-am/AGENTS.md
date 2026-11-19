@@ -1,7 +1,7 @@
 #!/bin/bash
 # Status line script for Antigravity CLI (agy), Claude Code and compatible agents.
 # Formats:
-#   <dir> <branch><*> | <model> [<mode>] | ctx:<tokens> | 5ч:<%> до <time> | 7д:<%> до <date>
+#   <dir> [<branch>|⎇ <worktree>]<*> | <model> [<mode>] | ctx:<tokens> | 5ч:<%> до <time> | 7д:<%> до <date>
 
 export LC_NUMERIC=C
 
@@ -95,6 +95,7 @@ rl_7d_epoch="${parsed[15]:-}"
 
 display_cwd="$cwd"
 git_branch=""
+git_worktree=""
 git_dirty="0"
 git_cache_hit=""
 git_cache_file="$cache_dir/git-$(hash_key "$cwd").cache"
@@ -102,33 +103,41 @@ git_cache_file="$cache_dir/git-$(hash_key "$cwd").cache"
 if [ -r "$git_cache_file" ] && [[ "$git_cache_ttl" =~ ^[0-9]+$ ]] && [ "$git_cache_ttl" -gt 0 ]; then
   mapfile -t git_cached < "$git_cache_file" 2>/dev/null
   git_cached_ts="${git_cached[0]:-}"
-  if [[ "$git_cached_ts" =~ ^[0-9]+$ ]] && [ "$now" -ge "$git_cached_ts" ] && [ $(( now - git_cached_ts )) -lt "$git_cache_ttl" ]; then
+  if [ "${#git_cached[@]}" -ge 5 ] && [[ "$git_cached_ts" =~ ^[0-9]+$ ]] && [ "$now" -ge "$git_cached_ts" ] && [ $(( now - git_cached_ts )) -lt "$git_cache_ttl" ]; then
     display_cwd="${git_cached[1]:-$cwd}"
     git_branch="${git_cached[2]:-}"
     git_dirty="${git_cached[3]:-0}"
+    git_worktree="${git_cached[4]:-}"
     git_cache_hit=1
   fi
 fi
 
 if [ -z "$git_cache_hit" ]; then
-  git_toplevel=$(git -C "$cwd" --no-optional-locks rev-parse --show-toplevel 2>/dev/null)
-  git_common_dir=$(git -C "$cwd" --no-optional-locks rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-  if [ -n "$git_toplevel" ] && [ "$(basename "$git_common_dir")" = ".git" ]; then
-    main_root=$(dirname "$git_common_dir")
-    [ "$git_toplevel" != "$main_root" ] && display_cwd="$main_root${cwd#"$git_toplevel"}"
+  mapfile -t git_paths < <(git -C "$cwd" --no-optional-locks rev-parse --path-format=absolute --absolute-git-dir --git-common-dir --show-toplevel 2>/dev/null)
+  git_dir="${git_paths[0]:-}"
+  git_common_dir="${git_paths[1]:-}"
+  git_toplevel="${git_paths[2]:-}"
+  if [ -n "$git_dir" ] && [ -n "$git_common_dir" ] && [ -n "$git_toplevel" ] && [ "$git_dir" != "$git_common_dir" ]; then
+    git_worktree=$(basename "$git_toplevel")
+    if [ "$(basename "$git_common_dir")" = ".git" ]; then
+      main_root=$(dirname "$git_common_dir")
+      [ "$git_toplevel" != "$main_root" ] && display_cwd="$main_root${cwd#"$git_toplevel"}"
+    fi
   fi
 
-  git_branch=$(git -C "$cwd" --no-optional-locks symbolic-ref --short -q HEAD 2>/dev/null)
-  if [ -z "$git_branch" ]; then
-    git_branch=$(git -C "$cwd" --no-optional-locks rev-parse --short HEAD 2>/dev/null)
+  if [ -z "$git_worktree" ]; then
+    git_branch=$(git -C "$cwd" --no-optional-locks symbolic-ref --short -q HEAD 2>/dev/null)
+    if [ -z "$git_branch" ]; then
+      git_branch=$(git -C "$cwd" --no-optional-locks rev-parse --short HEAD 2>/dev/null)
+    fi
   fi
-  if [ -n "$git_branch" ] && [ -n "$(git -C "$cwd" --no-optional-locks status --porcelain 2>/dev/null)" ]; then
+  if { [ -n "$git_worktree" ] || [ -n "$git_branch" ]; } && [ -n "$(git -C "$cwd" --no-optional-locks status --porcelain 2>/dev/null)" ]; then
     git_dirty="1"
   fi
 
   if [[ "$git_cache_ttl" =~ ^[0-9]+$ ]] && [ "$git_cache_ttl" -gt 0 ] && mkdir -p "$cache_dir" 2>/dev/null; then
     tmp_git_cache="$git_cache_file.$$.$RANDOM"
-    if printf '%s\n%s\n%s\n%s\n' "$now" "$display_cwd" "$git_branch" "$git_dirty" > "$tmp_git_cache" 2>/dev/null; then
+    if printf '%s\n%s\n%s\n%s\n%s\n' "$now" "$display_cwd" "$git_branch" "$git_dirty" "$git_worktree" > "$tmp_git_cache" 2>/dev/null; then
       mv -f "$tmp_git_cache" "$git_cache_file" 2>/dev/null || rm -f "$tmp_git_cache" 2>/dev/null
     else
       rm -f "$tmp_git_cache" 2>/dev/null
@@ -141,14 +150,20 @@ short_cwd="${display_cwd#$HOME/projects}"
 
 printf '\033[01;34m%s\033[00m' "$short_cwd"
 
-if [ -z "$git_branch" ]; then
-  git_branch="$vcs_branch"
-fi
-
-if [ -n "$git_branch" ]; then
-  printf ' \033[35m%s\033[00m' "$git_branch"
+if [ -n "$git_worktree" ]; then
+  printf ' \033[35m⎇  %s\033[00m' "$git_worktree"
   if [ "$git_dirty" = "1" ] || [ "$vcs_dirty" = "true" ]; then
     printf '\033[33m*\033[00m'
+  fi
+else
+  if [ -z "$git_branch" ]; then
+    git_branch="$vcs_branch"
+  fi
+  if [ -n "$git_branch" ]; then
+    printf ' \033[35m%s\033[00m' "$git_branch"
+    if [ "$git_dirty" = "1" ] || [ "$vcs_dirty" = "true" ]; then
+      printf '\033[33m*\033[00m'
+    fi
   fi
 fi
 

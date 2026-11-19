@@ -123,7 +123,7 @@ export default Plugin.define({
       if (wt) {
         // В worktree ветка почти всегда дублирует задачу — показываем имя его папки
         chunks.push({ text: shortPath(wt.project), fg: "#3b82f6" })
-        chunks.push({ text: ` ⌂  ${wt.name}`, fg: "#a78bfa" })
+        chunks.push({ text: ` ⎇  ${wt.name}`, fg: "#a78bfa" })
       } else {
         chunks.push({ text: shortPath(currentDir() ?? ""), fg: "#3b82f6" })
         if (branch()) chunks.push({ text: ` ⎇  ${branch()}`, fg: context.theme.text.muted })

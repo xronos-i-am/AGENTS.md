@@ -8,14 +8,20 @@ now="${STATUSLINE_NOW:-$(date +%s)}"
 input=$(cat)
 cwd=$(echo "$input" | jq -r '.workspace.current_dir')
 
-# В worktree корень worktree подменяется корнем основного репозитория: путь
-# .claude/worktrees/<имя> дублирует ветку, которая выводится следом.
+# В worktree корень worktree подменяется корнем основного репозитория,
+# а вместо ветки показывается имя папки worktree, отделённое символом ⎇.
 display_cwd="$cwd"
-git_toplevel=$(git -C "$cwd" --no-optional-locks rev-parse --show-toplevel 2>/dev/null)
-git_common_dir=$(git -C "$cwd" --no-optional-locks rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-if [ -n "$git_toplevel" ] && [ "$(basename "$git_common_dir")" = ".git" ]; then
-  main_root=$(dirname "$git_common_dir")
-  [ "$git_toplevel" != "$main_root" ] && display_cwd="$main_root${cwd#"$git_toplevel"}"
+git_worktree=""
+mapfile -t git_paths < <(git -C "$cwd" --no-optional-locks rev-parse --path-format=absolute --absolute-git-dir --git-common-dir --show-toplevel 2>/dev/null)
+git_dir="${git_paths[0]:-}"
+git_common_dir="${git_paths[1]:-}"
+git_toplevel="${git_paths[2]:-}"
+if [ -n "$git_dir" ] && [ -n "$git_common_dir" ] && [ -n "$git_toplevel" ] && [ "$git_dir" != "$git_common_dir" ]; then
+  git_worktree=$(basename "$git_toplevel")
+  if [ "$(basename "$git_common_dir")" = ".git" ]; then
+    main_root=$(dirname "$git_common_dir")
+    [ "$git_toplevel" != "$main_root" ] && display_cwd="$main_root${cwd#"$git_toplevel"}"
+  fi
 fi
 
 # Без юзера, хоста и префикса ~/projects: остаётся путь вроде /cloud/holday.
@@ -24,17 +30,24 @@ short_cwd="${display_cwd#$HOME/projects}"
 
 printf '\033[01;34m%s\033[00m' "$short_cwd"
 
-# Ветка git каталога сессии; вне репозитория ничего не выводится. --no-optional-locks
-# не даёт git status брать index.lock, пока рядом работают другие агенты.
+# В worktree вместо ветки выводится имя его папки через ⎇; вне worktree — ветка git.
+# --no-optional-locks не даёт git status брать index.lock, пока рядом работают другие агенты.
 # Detached HEAD — короткий хеш, «*» — есть правки, включая неотслеживаемые файлы.
-git_branch=$(git -C "$cwd" --no-optional-locks symbolic-ref --short -q HEAD 2>/dev/null)
-if [ -z "$git_branch" ]; then
-  git_branch=$(git -C "$cwd" --no-optional-locks rev-parse --short HEAD 2>/dev/null)
-fi
-if [ -n "$git_branch" ]; then
-  printf ' \033[35m%s\033[00m' "$git_branch"
+if [ -n "$git_worktree" ]; then
+  printf ' \033[35m⎇  %s\033[00m' "$git_worktree"
   if [ -n "$(git -C "$cwd" --no-optional-locks status --porcelain 2>/dev/null)" ]; then
     printf '\033[33m*\033[00m'
+  fi
+else
+  git_branch=$(git -C "$cwd" --no-optional-locks symbolic-ref --short -q HEAD 2>/dev/null)
+  if [ -z "$git_branch" ]; then
+    git_branch=$(git -C "$cwd" --no-optional-locks rev-parse --short HEAD 2>/dev/null)
+  fi
+  if [ -n "$git_branch" ]; then
+    printf ' \033[35m%s\033[00m' "$git_branch"
+    if [ -n "$(git -C "$cwd" --no-optional-locks status --porcelain 2>/dev/null)" ]; then
+      printf '\033[33m*\033[00m'
+    fi
   fi
 fi
 
@@ -50,12 +63,35 @@ fi
 [ -z "$account" ] && account="?$(basename "$config_dir")"
 printf ' \033[02m%s\033[00m' "$account"
 
-# Модель сессии: без неё не видно, на чём идут запросы после /model.
-# Effort — в скобках следом: его тоже меняют на ходу, а в строке его не видно.
+# Модель сессии и текущий режим работы (plan/auto/accept-edits/default):
+# без модели не видно, на чём идут запросы после /model, а effort и mode меняют на ходу.
 model=$(echo "$input" | jq -r '.model.display_name // empty')
 effort=$(echo "$input" | jq -r '.effort.level // empty')
+mode=$(echo "$input" | jq -r '.cycle_mode // .permission_mode // .mode // empty')
 [ -n "$model" ] && [ -n "$effort" ] && model="$model ($effort)"
-[ -n "$model" ] && printf ' \033[02m| %s\033[00m' "$model"
+
+[ -z "$mode" ] && mode="default"
+case "$mode" in
+  plan)
+    mode_color='\033[36m'
+    ;;
+  auto)
+    mode_color='\033[32m'
+    ;;
+  accept-edits|acceptEdits)
+    mode="accept-edits"
+    mode_color='\033[33m'
+    ;;
+  *)
+    mode_color='\033[02m'
+    ;;
+esac
+
+if [ -n "$model" ]; then
+  printf " \\033[02m| %s\\033[00m ${mode_color}[%s]\\033[00m" "$model" "$mode"
+else
+  printf " \\033[02m|\\033[00m ${mode_color}[%s]\\033[00m" "$mode"
+fi
 
 # Размер израсходованного контекста: входные токены последнего запроса к модели
 # (input + запись кэша + чтение кэша). После компакции значение падает само.
