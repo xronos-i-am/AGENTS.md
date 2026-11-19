@@ -8,14 +8,41 @@ function compact(value: number) {
   }).format(value)
 }
 
-function gitStatus(dir) {
+// Связанный worktree узнаётся по расхождению git-dir с общим .git: у основного
+// чекаута они совпадают. Имя папки worktree и корень основного чекаута нужны строке
+// вместо ветки — в worktree ветка задачи почти ничего не добавляет.
+function worktreeAt(dir) {
+  try {
+    const { spawnSync } = require("node:child_process")
+    const { basename, dirname } = require("node:path")
+    const res = spawnSync(
+      "git",
+      [
+        "rev-parse",
+        "--path-format=absolute",
+        "--absolute-git-dir",
+        "--git-common-dir",
+        "--show-toplevel",
+      ],
+      { cwd: dir, timeout: 5000 },
+    )
+    if (res.status !== 0) return undefined
+    const [gitDir, commonDir, top] = res.stdout.toString().trim().split("\n")
+    if (!gitDir || !commonDir || !top || gitDir === commonDir) return
+    return { name: basename(top), project: dirname(commonDir) }
+  } catch {
+    return
+  }
+}
+
+function gitInfo(dir) {
   try {
     const { spawnSync } = require("node:child_process")
     const res = spawnSync("git", ["status", "--porcelain", "--branch"], {
       cwd: dir,
       timeout: 5000,
     })
-    if (res.status !== 0) return { branch: undefined, dirty: false }
+    if (res.status !== 0) return { branch: undefined, dirty: false, worktree: undefined }
     const lines = res.stdout.toString().split("\n")
     const head = (lines[0] ?? "").replace(/^## /, "")
     const name = head.startsWith("No commits yet on ")
@@ -24,9 +51,10 @@ function gitStatus(dir) {
     return {
       branch: name || undefined,
       dirty: lines.slice(1).some((l) => l.trim().length > 0),
+      worktree: worktreeAt(dir),
     }
   } catch {
-    return { branch: undefined, dirty: false }
+    return { branch: undefined, dirty: false, worktree: undefined }
   }
 }
 
@@ -60,29 +88,47 @@ export default Plugin.define({
       return route?.type === "session" ? route.sessionID : undefined
     }
 
-    // --- git: ветка + незакоммиченные правки ---
+    // --- git: worktree, ветка и незакоммиченные правки ---
     const [branch, setBranch] = createSignal()
     const [dirty, setDirty] = createSignal(false)
+    const [worktree, setWorktree] = createSignal<{ name: string; project: string }>()
+
+    // Каталог текущей сессии: у переехавшей в worktree сессии он свой,
+    // а location — каталог, из которого запущен TUI.
+    const currentDir = () => {
+      const id = currentSessionID()
+      const dir = id ? (context.data.session.get(id) as any)?.location?.directory : undefined
+      return dir ?? location?.directory
+    }
 
     const refreshGit = () => {
-      const dir = location?.directory
+      const dir = currentDir()
       if (!dir) return
-      const status = gitStatus(dir)
-      setBranch(status.branch)
-      setDirty(status.dirty)
+      const info = gitInfo(dir)
+      setBranch(info.branch)
+      setDirty(info.dirty)
+      // Свежий объект на каждом тике дёргал бы перерисовку — сравниваем по полям
+      const prev = worktree()
+      const next = info.worktree
+      if (next?.name !== prev?.name || next?.project !== prev?.project) setWorktree(next)
     }
     refreshGit()
 
-    // --- строка 1: короткий путь + ветка (+ жёлтая * при правках) ---
-    const dirText = () =>
-      context.ui.format.path(location?.directory ?? "").replace(/^~\/projects\//, "")
+    // --- строка 1: короткий путь + ветка или имя worktree (+ жёлтая * при правках) ---
+    const shortPath = (dir: string) => context.ui.format.path(dir).replace(/^~\/projects\//, "")
 
     const dirSegment = (): Segment => {
-      const chunks: Segment = [{ text: dirText(), fg: "#3b82f6" }]
-      if (branch()) {
-        chunks.push({ text: ` ⎇  ${branch()}`, fg: context.theme.text.muted })
+      const chunks: Segment = []
+      const wt = worktree()
+      if (wt) {
+        // В worktree ветка почти всегда дублирует задачу — показываем имя его папки
+        chunks.push({ text: shortPath(wt.project), fg: "#3b82f6" })
+        chunks.push({ text: ` ⌂  ${wt.name}`, fg: "#a78bfa" })
+      } else {
+        chunks.push({ text: shortPath(currentDir() ?? ""), fg: "#3b82f6" })
+        if (branch()) chunks.push({ text: ` ⎇  ${branch()}`, fg: context.theme.text.muted })
       }
-      if (branch() && dirty()) chunks.push({ text: " *", fg: "#eab308" })
+      if (dirty()) chunks.push({ text: " *", fg: "#eab308" })
       return chunks
     }
 
