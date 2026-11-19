@@ -63,12 +63,28 @@ fi
 [ -z "$account" ] && account="?$(basename "$config_dir")"
 printf ' \033[02m%s\033[00m' "$account"
 
-# Модель сессии и текущий режим работы (plan/auto/accept-edits/default):
+# Модель сессии, effort и текущий режим работы (plan/auto/accept-edits/default):
 # без модели не видно, на чём идут запросы после /model, а effort и mode меняют на ходу.
 model=$(echo "$input" | jq -r '.model.display_name // empty')
-effort=$(echo "$input" | jq -r '.effort.level // empty')
+effort=$(echo "$input" | jq -r '(if (.effort | type) == "object" then .effort.level else .effort end) // .model.effort // .effort_level // empty')
+if [ -z "$effort" ]; then
+  effort="${CLAUDE_CODE_EFFORT_LEVEL:-}"
+fi
+if [ -z "$effort" ]; then
+  settings_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  for sf in "$cwd/.claude/settings.local.json" "$cwd/.claude/settings.json" "$settings_dir/settings.local.json" "$settings_dir/settings.json"; do
+    if [ -f "$sf" ]; then
+      effort=$(jq -r '.effortLevel // empty' "$sf" 2>/dev/null)
+      [ -n "$effort" ] && break
+    fi
+  done
+fi
 mode=$(echo "$input" | jq -r '.cycle_mode // .permission_mode // .mode // empty')
-[ -n "$model" ] && [ -n "$effort" ] && model="$model ($effort)"
+if [ -n "$model" ] && [ -n "$effort" ]; then
+  if ! [[ "$model" =~ \([a-zA-Z0-9_+\ -]+\)$ ]]; then
+    model="$model (${effort^})"
+  fi
+fi
 
 [ -z "$mode" ] && mode="default"
 case "$mode" in
@@ -88,7 +104,7 @@ case "$mode" in
 esac
 
 if [ -n "$model" ]; then
-  printf " \\033[02m| %s\\033[00m ${mode_color}[%s]\\033[00m" "$model" "$mode"
+  printf " \\033[02m|\\033[00m \\033[97m%s\\033[00m ${mode_color}[%s]\\033[00m" "$model" "$mode"
 else
   printf " \\033[02m|\\033[00m ${mode_color}[%s]\\033[00m" "$mode"
 fi

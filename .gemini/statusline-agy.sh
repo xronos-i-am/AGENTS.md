@@ -52,7 +52,7 @@ mapfile -t parsed < <(printf '%s' "$input" | jq -r --argjson now "$now" "$JQ_PAR
     (.vcs.branch // ""),
     (if .vcs.dirty == true then "true" else "" end),
     (.model.display_name // .model.id // ""),
-    (.effort.level // .model.effort // ""),
+    ((if (.effort | type) == "object" then .effort.level else .effort end) // .model.effort // .effort_level // ""),
     (.cycle_mode // .permission_mode // .mode // ""),
     (.conversation_id // .session_id // ""),
     (.transcript_path // ""),
@@ -171,7 +171,7 @@ fi
 if [ -n "$model" ] && [ -n "$effort" ]; then
   # Не дублируем effort, если он уже включен в display_name (например, "Gemini 3.8 Flash (High)")
   if ! [[ "$model" =~ \([a-zA-Z0-9_+\ -]+\)$ ]]; then
-    model="$model ($effort)"
+    model="$model (${effort^})"
   fi
 fi
 
@@ -193,7 +193,7 @@ case "$mode" in
 esac
 
 if [ -n "$model" ]; then
-  printf " \\033[02m| %s\\033[00m ${mode_color}[%s]\\033[00m" "$model" "$mode"
+  printf " \\033[02m|\\033[00m \\033[97m%s\\033[00m ${mode_color}[%s]\\033[00m" "$model" "$mode"
 else
   printf " \\033[02m|\\033[00m ${mode_color}[%s]\\033[00m" "$mode"
 fi
